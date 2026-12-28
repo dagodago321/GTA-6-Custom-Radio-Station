@@ -1311,6 +1311,7 @@ fn after_providers(settings: u32, provider: Option<u32>) -> u32 {
 #[cfg(not(test))]
 unsafe extern "C" {
     fn cr_vise_route(entry: *const u8) -> usize;
+    fn cr_vise_detour(entry: *const u8, expected: *const u8, len: usize) -> usize;
 }
 fn verified_route(entry: &[u8]) -> usize {
     if entry.len() != 16 {
@@ -1329,6 +1330,29 @@ fn shared_route(rva: usize, entry: &[u8], verify: impl FnOnce(&[u8]) -> usize) -
     }
     let route = verify(entry);
     (route != 0).then_some(route)
+}
+
+fn verified_detour(entry: &[u8], expected: &[u8]) -> usize {
+    #[cfg(not(test))]
+    // SAFETY: the verifier reads `expected.len()` bytes of each, and `entry` is that long.
+    unsafe {
+        cr_vise_detour(entry.as_ptr(), expected.as_ptr(), expected.len())
+    }
+    #[cfg(test)]
+    {
+        let _ = (entry, expected);
+        0
+    }
+}
+
+// VISE 1.2 hooks these three for its own Settings pages. Nothing else is shared this way.
+fn shared_screen(rva: usize, verify: impl FnOnce() -> usize) -> Option<usize> {
+    use crate::native_screen as ns;
+    if ![ns::RVA_FILL_TABS, ns::RVA_FILL_ROWS, ns::RVA_SCREEN_UPDATE].contains(&rva) {
+        return None;
+    }
+    let handler = verify();
+    (handler != 0).then_some(handler)
 }
 
 // The official host owns its sidebar, selection, launch and command router.
@@ -1449,6 +1473,7 @@ pub fn install(base: usize, have_dictionary: bool, use_api: bool) {
     // when VISE offers command callbacks. Keep every widget check intact.
     let screen_detours = &screen_detours[usize::from(use_api)..];
     let mut via_vise = None;
+    let mut vise_screen: Vec<(usize, usize)> = Vec::new();
     for &(name, rva, expected, _, _) in screen_detours {
         // SAFETY: the executable is mapped at `base`; reading its code bytes.
         let actual =
@@ -1456,6 +1481,10 @@ pub fn install(base: usize, have_dictionary: bool, use_api: bool) {
         if actual != expected {
             if let Some(route) = shared_route(rva, actual, verified_route) {
                 via_vise = Some(route);
+                continue;
+            }
+            if let Some(handler) = shared_screen(rva, || verified_detour(actual, expected)) {
+                vise_screen.push((rva, handler));
                 continue;
             }
             SHARED_UI.store(true, Ordering::Release);
@@ -1479,14 +1508,16 @@ pub fn install(base: usize, have_dictionary: bool, use_api: bool) {
     for &(name, rva, entry, hook, orig) in screen_detours {
         // VISE owns the game's route for the entire session. Leave it
         // untouched and wrap only its verified command handler instead.
+        let wrapped = vise_screen.iter().find(|(at, _)| *at == rva);
         let (target, callback) = match via_vise {
             Some(route) if rva == ns::RVA_UI_COMMAND => {
                 (route, ns::hook_vise_command as *const () as usize)
             }
-            _ => (base + rva, hook),
+            // Same arguments as the game's function: the radio runs first, then VISE, then the game.
+            _ => (wrapped.map_or(base + rva, |&(_, handler)| handler), hook),
         };
         if let Err(e) = crate::host::detour(target, entry, callback, orig) {
-            if via_vise.is_some() {
+            if via_vise.is_some() || wrapped.is_some() {
                 SHARED_UI.store(true, Ordering::Release);
             }
             crate::log(&format!("pause entries: failed to hook {name}: {e}"));
@@ -1520,6 +1551,9 @@ pub fn install(base: usize, have_dictionary: bool, use_api: bool) {
         return;
     }
     VIA_VISE.store(via_vise.is_some(), Ordering::Release);
+    if !vise_screen.is_empty() {
+        crate::log("pause entries: sharing the Settings screen with VISE");
+    }
     let mut swapped: Vec<(u32, usize)> = Vec::new();
     for &(name, slot, expected, hook, orig) in slots {
         orig.store(base + expected, Ordering::Release);
@@ -1564,6 +1598,16 @@ pub(crate) mod tests {
         assert_eq!(after_providers(5, Some(4)), 6);
         assert!(vise_pause_label(0x4C41_5251) && vise_pause_label(0x4C41_5350));
         assert!(!vise_pause_label(0x4C41_5351) && !vise_pause_label(HASH_RADIO));
+    }
+
+    #[test]
+    fn only_vise_settings_functions_are_wrapped() {
+        use crate::native_screen as ns;
+        for rva in [ns::RVA_FILL_TABS, ns::RVA_FILL_ROWS, ns::RVA_SCREEN_UPDATE] {
+            assert_eq!(shared_screen(rva, || 123), Some(123));
+            assert_eq!(shared_screen(rva, || 0), None);
+        }
+        assert_eq!(shared_screen(ns::RVA_UI_COMMAND, || panic!("wrong target")), None);
     }
 
     pub(crate) fn exercise_launch(launch: unsafe extern "system" fn(*mut c_void) -> usize) {

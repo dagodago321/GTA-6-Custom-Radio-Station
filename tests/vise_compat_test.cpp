@@ -6,6 +6,7 @@
 #include "../src/hud_font.hpp"
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
 #define REQUIRE(x) do { if(!(x)){std::fprintf(stderr,"Failed at %d: %s\n",__LINE__,#x);return 1;} } while(0)
 
@@ -56,6 +57,26 @@ int route(){
     (void)ui::near_callback(self,page);                                     // must not read unmapped memory
     std::memcpy(page,game,sizeof game);
     REQUIRE(ui::near_callback(self,page)==0);                               // the untouched game
+    // VISE 1.2's jumps on the Settings screen: fill tabs, fill rows, update.
+    const std::vector<std::vector<unsigned char>> screen={
+        {0x56,0x57,0x48,0x83,0xec,0x58,0x48,0x89,0xce,0x48,0x81,0xc1,0xd8,0x0e,0x00,0x00},
+        {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0xb8,0x01,0x00,0x00},
+        {0x56,0x48,0x83,0xec,0x20,0x80,0xb9,0x8c,0x1b,0x00,0x00,0x01,0x48,0x89,0xce}};
+    for(const auto& bytes:screen){
+        build(fn);
+        const int32_t d=0x1000-5;
+        std::memcpy(page,bytes.data(),bytes.size());
+        REQUIRE(ui::near_detour(self,page,bytes)==0);                       // the untouched game
+        page[0]=0xe9;
+        std::memcpy(page+1,&d,4);
+        REQUIRE(ui::near_detour(self,page,bytes)==fn);
+        REQUIRE(ui::resolve_detour(page,bytes)==0);                         // no vise_core.dll here
+        for(size_t i=5;i<bytes.size();++i){
+            page[i]^=1;
+            REQUIRE(ui::near_detour(self,page,bytes)==0);                   // not this game function
+            page[i]^=1;
+        }
+    }
     VirtualFree(page,0,MEM_RELEASE);
     std::puts("PASS VISE 0.9 pause handler recognised, everything else refused");
     return 0;

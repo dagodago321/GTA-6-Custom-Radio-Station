@@ -99,6 +99,11 @@ VISE 0.4.0 uses the existing shared input handler. Both paths keep the game
 in charge of pause and resume. If the host rejects the new row or another
 provider owns the screen, use the pause-only compatibility panel above.
 
+VISE 1.2 hooks the Settings screen's tab, row and update functions for its
+own Settings pages. The radio wraps VISE's handlers there, so both menus work.
+It accepts only a jump that leads to the start of a function in `vise_core.dll`
+with the rest of the game's bytes unchanged.
+
 Native UI callbacks exchange snapshots and ordered events with the radio
 tick; only the tick accesses settings, library actions and live audio.
 The existing radio.ini save path checks for conflicting changes. There is
