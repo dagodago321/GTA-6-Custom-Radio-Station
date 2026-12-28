@@ -129,6 +129,9 @@ extern "C" uintptr_t cr_vise_route(const unsigned char* entry) noexcept {
     via_vise=route!=0;
     return route;
 }
+extern "C" uintptr_t cr_vise_detour(const unsigned char* entry,const unsigned char* expected,size_t len) noexcept {
+    return vise_route::resolve_detour(entry,{expected,len});
+}
 // Only the prevalidated native Settings callbacks are registered.
 // Defer activation until all of them and the sidebar are ready.
 extern "C" uintptr_t cr_prepare(uintptr_t target,uintptr_t hook,const uint8_t* entry,size_t entry_len){

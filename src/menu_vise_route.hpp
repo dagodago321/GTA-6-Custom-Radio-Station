@@ -125,10 +125,11 @@ inline bool code_page(const unsigned char* at,size_t bytes) noexcept {
     return bytes<=m.RegionSize && offset<=m.RegionSize-bytes;
 }
 
-inline uintptr_t near_callback(HMODULE core,const unsigned char* entry) noexcept {
-    constexpr unsigned char rest[]={0x30,0x48,0x89,0xcf,0x48,0x89,0xd6,0x8b,0x49,0x1c};
+// `expected` is the game's own first bytes. Only the five the jump covers may differ.
+inline uintptr_t near_detour(HMODULE core,const unsigned char* entry,std::span<const unsigned char> expected) noexcept {
     constexpr unsigned char jump[]={0xff,0x25,0,0,0,0};
-    if(!core || !entry || entry[0]!=0xe9 || entry[5]!=0xec || std::memcmp(entry+6,rest,sizeof(rest))) return 0;
+    if(!core || !entry || expected.size()<=5 || entry[0]!=0xe9 ||
+       std::memcmp(entry+5,expected.data()+5,expected.size()-5)) return 0;
     int32_t displacement=0;
     std::memcpy(&displacement,entry+1,sizeof(displacement));
     const auto stub=entry+5+displacement;
@@ -139,6 +140,20 @@ inline uintptr_t near_callback(HMODULE core,const unsigned char* entry) noexcept
     DWORD64 base=0;
     const auto info=RtlLookupFunctionEntry(fn,&base,nullptr);
     return info && base==reinterpret_cast<uintptr_t>(core) && base+info->BeginAddress==fn ? fn : 0;
+}
+
+// The pause input handler's first 16 bytes.
+inline uintptr_t near_callback(HMODULE core,const unsigned char* entry) noexcept {
+    constexpr unsigned char game[]={0x56,0x57,0x53,0x48,0x83,0xec,0x30,0x48,0x89,0xcf,0x48,0x89,0xd6,0x8b,0x49,0x1c};
+    return near_detour(core,entry,game);
+}
+
+// VISE 1.2 puts the same kind of jump on the Settings screen's functions, for its own Settings pages. Its
+// handlers call the game for every screen that isn't VISE's, so the radio can wrap them.
+inline uintptr_t resolve_detour(const unsigned char* entry,std::span<const unsigned char> expected) noexcept {
+    const auto core=GetModuleHandleW(L"vise_core.dll");
+    if(!core || !GetProcAddress(core,"vise_core_get_status")) return 0;
+    return near_detour(core,entry,expected);
 }
 
 inline uintptr_t resolve(const unsigned char* entry) noexcept {
